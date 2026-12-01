@@ -5,6 +5,7 @@ import os
 import pathlib
 import xmlrpc.client as xmlrpclib
 from html import unescape
+from io import BytesIO
 from urllib.parse import urlparse
 
 # Third party imports
@@ -600,6 +601,50 @@ def test_upload_conflict_on_existing_for_twine_compatibility(root, testapp):
     )
     assert resp.status_int == 400
     assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
+
+
+def test_upload_interrupted_then_reuploaded(app, root, testapp):
+    """An interrupted upload must not leave a partial package visible,
+    and re-uploading must store and serve the complete file.
+    """
+    package = "foo_bar-1.0.tar.gz"
+    content = b"<the complete package content>"
+
+    class DisconnectingStream(BytesIO):
+        """Simulates a client disconnecting partway through an upload."""
+
+        def __init__(self, data, fail_after):
+            super().__init__(data)
+            self.fail_after = fail_after
+            self.bytes_read = 0
+
+        def read(self, size=-1):
+            if self.bytes_read >= self.fail_after:
+                raise ConnectionResetError("client disconnected")
+            chunk = super().read(size)
+            self.bytes_read += len(chunk)
+            return chunk
+
+    backend = app._pypiserver_config.backend
+    with pytest.raises(ConnectionResetError):
+        backend.add_package(
+            package, DisconnectingStream(content, fail_after=len(content) // 2)
+        )
+
+    # Neither the partial file nor any temporary upload file may be
+    # left behind or considered to exist.
+    assert root.listdir() == []
+    assert not backend.exists(package)
+
+    # Re-uploading the same file stores and serves the complete content.
+    resp = testapp.post(
+        "/",
+        params={":action": "file_upload"},
+        upload_files=[("content", package, content)],
+    )
+    assert resp.status_int == 200
+    assert root.join(package).read_binary() == content
+    assert testapp.get(f"/packages/{package}").body == content
 
 
 @pytest.mark.parametrize(

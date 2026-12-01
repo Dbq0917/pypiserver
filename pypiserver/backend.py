@@ -1,9 +1,11 @@
 import abc
+import contextlib
 import functools
 import hashlib
 import itertools
 import logging
 import os
+import tempfile
 import typing as t
 from pathlib import Path
 
@@ -147,6 +149,16 @@ class SimpleFileBackend(Backend):
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
         write_file(stream, self.roots[0].joinpath(filename))
+        # Remove any same-named package from the remaining roots, so that
+        # re-uploading does not leave a stale duplicate behind that could
+        # still be served to clients.
+        for root in self.roots[1:]:
+            for existing_file in all_listed_files(root):
+                if existing_file.name == filename:
+                    try:
+                        os.remove(existing_file)
+                    except FileNotFoundError:
+                        pass
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -180,7 +192,10 @@ class CachingFileBackend(SimpleFileBackend):
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
         super().add_package(filename, stream)
-        self.cache_manager.invalidate_root_cache(self.roots[0])
+        # Adding a package may also remove same-named packages from the
+        # other roots, so every root's cache must be invalidated.
+        for root in self.roots:
+            self.cache_manager.invalidate_root_cache(root)
 
     def remove_package(self, pkg: PkgFile) -> None:
         super().remove_package(pkg)
@@ -200,15 +215,29 @@ class CachingFileBackend(SimpleFileBackend):
 
 
 def write_file(fh: t.BinaryIO, destination: PathLike) -> None:
-    """write a byte stream into a destination file. Writes are chunked to reduce
-    the memory footprint
+    """Write a byte stream into a destination file.
+
+    The content is first streamed into a temporary file in the destination
+    directory and atomically moved into place only once the stream has been
+    fully consumed, so readers never observe a partially-written file. The
+    temporary file is hidden (dot-prefixed) so that it is never picked up
+    by package listings. Writes are chunked to reduce the memory footprint.
     """
     chunk_size = 2**20  # 1 MB
     offset = fh.tell()
+    destination = Path(destination)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(destination.parent), prefix=f".{destination.name}."
+    )
     try:
-        with open(destination, "wb") as dest:
+        with os.fdopen(tmp_fd, "wb") as dest:
             for chunk in iter(lambda: fh.read(chunk_size), b""):
                 dest.write(chunk)
+        os.replace(tmp_name, destination)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp_name)
+        raise
     finally:
         fh.seek(offset)
 

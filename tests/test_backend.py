@@ -1,8 +1,10 @@
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from pypiserver.backend import listdir
+from pypiserver.backend import SimpleFileBackend, listdir
 
 
 def create_path(root: Path, path: Path):
@@ -40,3 +42,28 @@ def test_listdir_doesnt_generate_pkgfile_for_invalid_file(tmp_path, path_name):
     path = Path(path_name)
     create_path(tmp_path, path)
     assert not list(listdir(tmp_path))
+
+
+def test_add_package_replaces_same_named_file_in_other_roots(tmp_path):
+    """Re-uploading a package must replace same-named files across all
+    roots, so no root is left serving a stale duplicate.
+    """
+    root_a = tmp_path / "root-a"
+    root_b = tmp_path / "root-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    stale = root_b / "mypkg-1.0.tar.gz"
+    stale.write_bytes(b"stale content")
+
+    config = SimpleNamespace(hash_algo=None, roots=[root_a, root_b])
+    backend = SimpleFileBackend(config)
+    backend.add_package("mypkg-1.0.tar.gz", BytesIO(b"new content"))
+
+    # The upload lands in the first root...
+    uploaded = root_a / "mypkg-1.0.tar.gz"
+    assert uploaded.read_bytes() == b"new content"
+    # ...the same-named file in the other root is gone...
+    assert not stale.exists()
+    # ...and exactly one copy remains across all roots.
+    packages = list(backend.get_all_packages())
+    assert [pkg.fn for pkg in packages] == [str(uploaded.resolve())]
