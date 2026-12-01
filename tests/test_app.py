@@ -1,9 +1,11 @@
 #! /usr/bin/env py.test
 
 # Builtin imports
+import io
 import os
 import pathlib
 import xmlrpc.client as xmlrpclib
+import zipfile
 from html import unescape
 from urllib.parse import urlparse
 
@@ -600,6 +602,131 @@ def test_upload_conflict_on_existing_for_twine_compatibility(root, testapp):
     )
     assert resp.status_int == 400
     assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
+
+
+def _docs_zip(entries):
+    """Build an in-memory documentation zip from ``{name: content}`` entries."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    buffer.seek(0)
+    return buffer.read()
+
+
+class TestDocUpload:
+    """The ``doc_upload`` action publishes a static documentation site."""
+
+    def test_upload_serves_homepage_and_relative_assets(self, root, testapp):
+        """Uploaded docs are extracted under ``docs/`` and served back."""
+        payload = _docs_zip(
+            {
+                "index.html": (
+                    "<html><head>"
+                    '<link rel="stylesheet" href="assets/style.css">'
+                    '<script src="assets/app.js"></script>'
+                    "</head><body>docs</body></html>"
+                ),
+                "assets/style.css": "body { color: red; }",
+                "assets/app.js": "console.log('hi');",
+            }
+        )
+
+        resp = testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", payload)],
+        )
+        assert resp.status_int == 200
+
+        # The homepage is reachable both directly and at the docs prefix.
+        resp = testapp.get("/docs/index.html")
+        resp.mustcontain("docs")
+        resp = testapp.get("/docs/")
+        resp.mustcontain("docs")
+
+        # Subdirectory assets resolve via their relative URLs.
+        resp = testapp.get("/docs/assets/style.css")
+        assert resp.status_int == 200
+        resp.mustcontain("color: red")
+        resp = testapp.get("/docs/assets/app.js")
+        resp.mustcontain("console.log")
+
+        # Everything landed under the documentation root, nothing escaped.
+        docs_dir = pathlib.Path(root.strpath) / "docs"
+        assert (docs_dir / "index.html").is_file()
+        assert (docs_dir / "assets" / "style.css").is_file()
+        assert not (pathlib.Path(root.strpath) / "assets").exists()
+
+    def test_upload_rejects_path_traversal(self, root, testapp):
+        """Entries escaping the docs root are rejected without writing files."""
+        payload = _docs_zip(
+            {
+                "index.html": "<html>ok</html>",
+                "../evil.txt": "pwned",
+            }
+        )
+
+        resp = testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", payload)],
+            expect_errors=True,
+        )
+        assert resp.status_int == 400
+        assert "Unsafe path" in unescape(resp.text)
+
+        # The traversal target was never written and no partial site remains.
+        assert not (pathlib.Path(root.strpath) / "evil.txt").exists()
+        assert not (pathlib.Path(root.strpath) / "docs").exists()
+        testapp.get("/docs/index.html", status=404)
+
+    def test_upload_replaces_existing_docs(self, root, testapp):
+        """Re-uploading docs swaps the whole site atomically."""
+        first = _docs_zip({"index.html": "<html>old</html>"})
+        testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", first)],
+        )
+        testapp.get("/docs/").mustcontain("old")
+
+        second = _docs_zip(
+            {
+                "index.html": "<html>new</html>",
+                "nested/page.html": "<html>page</html>",
+            }
+        )
+        testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", second)],
+        )
+
+        testapp.get("/docs/").mustcontain("new")
+        testapp.get("/docs/nested/page.html").mustcontain("page")
+
+    def test_upload_without_index_is_rejected(self, root, testapp):
+        """A zip without a homepage is a bad request, not a silent success."""
+        payload = _docs_zip({"readme.txt": "no homepage here"})
+        resp = testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", payload)],
+            expect_errors=True,
+        )
+        assert resp.status_int == 400
+        assert "index.html" in unescape(resp.text)
+
+    def test_upload_non_zip_is_rejected(self, root, testapp):
+        resp = testapp.post(
+            "/",
+            params={":action": "doc_upload"},
+            upload_files=[("content", "docs.zip", b"not a zip at all")],
+            expect_errors=True,
+        )
+        assert resp.status_int == 400
+        assert "not a zip file" in unescape(resp.text)
 
 
 @pytest.mark.parametrize(

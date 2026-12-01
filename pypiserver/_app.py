@@ -2,17 +2,21 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
+import stat
+import tempfile
 import xmlrpc.client as xmlrpclib
 import zipfile
 from collections import defaultdict, namedtuple
-from io import BytesIO
 from json import dumps
+from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 from xml.parsers.expat import ExpatError
 
 import defusedxml.minidom
 from defusedxml.common import DefusedXmlException
 
+from pypiserver.backend import BackendProxy, CachingFileBackend
 from pypiserver.config import RunConfig
 
 from . import __version__
@@ -30,6 +34,9 @@ from .pkg_helpers import guess_pkgname_and_version, normalize_pkgname_for_url
 log = logging.getLogger(__name__)
 config: RunConfig
 app = Bottle()
+
+#: Directory (under the first package root) holding uploaded documentation.
+DOCS_DIRNAME = "docs"
 
 
 def request_fullpath(request):
@@ -122,17 +129,87 @@ def is_valid_pkg_filename(fname):
     return _bottle_upload_filename_re.match(fname) is not None
 
 
+def _is_within(base: Path, target: Path) -> bool:
+    """Return whether ``target`` stays inside the ``base`` directory."""
+    try:
+        target.resolve().relative_to(base.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _extract_docs(zf: zipfile.ZipFile, docs_root: Path) -> None:
+    """Extract a documentation zip into ``docs_root``.
+
+    Every entry is validated before extraction: names that resolve outside
+    of the documentation root (path traversal via ``..`` or absolute paths)
+    are rejected, as are symbolic links. The archive is extracted into a
+    temporary sibling directory first and only swapped into place once all
+    entries have been checked, so a rejected upload never leaves a partial
+    site behind.
+    """
+    docs_root = docs_root.resolve()
+    staging_root = Path(
+        tempfile.mkdtemp(prefix=f".{DOCS_DIRNAME}-", dir=docs_root.parent)
+    )
+    try:
+        for member in zf.infolist():
+            name = member.filename
+            # Reject absolute paths and Windows drive letters outright.
+            if os.path.isabs(name) or os.path.splitdrive(name)[0]:
+                raise HTTPError(
+                    400,
+                    f"Unsafe path in documentation archive: {name!r}",
+                )
+            destination = staging_root / name
+            if not _is_within(staging_root, destination):
+                raise HTTPError(
+                    400,
+                    f"Unsafe path in documentation archive: {name!r}",
+                )
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise HTTPError(
+                    400,
+                    f"Unsafe symlink in documentation archive: {name!r}",
+                )
+            if member.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as source, open(destination, "wb") as out:
+                shutil.copyfileobj(source, out)
+
+        shutil.rmtree(docs_root, ignore_errors=True)
+        staging_root.rename(docs_root)
+    except Exception:
+        shutil.rmtree(staging_root, ignore_errors=True)
+        raise
+
+
 def doc_upload():
     try:
         content = request.files["content"]
     except KeyError:
         raise HTTPError(400, "Missing 'content' file-field!")
-    zip_data = content.file.read()
     try:
-        zf = zipfile.ZipFile(BytesIO(zip_data))
+        zf = zipfile.ZipFile(content.file)
         zf.getinfo("index.html")
-    except Exception:
+    except zipfile.BadZipFile:
         raise HTTPError(400, "not a zip file")
+    except KeyError:
+        raise HTTPError(400, "documentation archive is missing 'index.html'")
+
+    package_root = Path(config.package_root)
+    docs_root = package_root / DOCS_DIRNAME
+    docs_root.parent.mkdir(parents=True, exist_ok=True)
+    _extract_docs(zf, docs_root)
+
+    backend = config.backend
+    if isinstance(backend, BackendProxy) and isinstance(
+        backend.backend, CachingFileBackend
+    ):
+        backend.backend.cache_manager.invalidate_root_cache(package_root)
+    log.info("User %r stored documentation in %r.", request.auth, docs_root)
 
 
 def remove_pkg():
@@ -391,6 +468,25 @@ def server_static(filename):
             return response
 
     return HTTPError(404, f"Not Found ({filename} does not exist)\n\n")
+
+
+@app.route("/docs")
+@auth("list")
+def docs_redirect():
+    return redirect(request_fullpath(request) + "/", 301)
+
+
+@app.route("/docs/")
+@app.route("/docs/:filepath#.*#")
+@auth("download")
+def serve_docs(filepath="index.html"):
+    """Serve uploaded documentation from the first package root."""
+    docs_root = Path(config.package_root) / DOCS_DIRNAME
+    return static_file(
+        filepath,
+        root=str(docs_root),
+        mimetype=mimetypes.guess_type(filepath)[0],
+    )
 
 
 @app.route("/:project/json")

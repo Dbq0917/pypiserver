@@ -4,6 +4,10 @@ Changelog
 3.0.0 (tbd)
 -----------
 
+- FIX: ``doc_upload`` now extracts the documentation archive under ``docs/``
+  in the package root and serves it at ``/docs/`` (with relative subdirectory
+  assets), rejecting zip entries that resolve outside that root.
+
 2.4.3 (2026-11-08)
 --------------------------
 
