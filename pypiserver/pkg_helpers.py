@@ -4,6 +4,8 @@ import typing as t
 from pathlib import PurePath
 from urllib.parse import quote
 
+from packaging.version import InvalidVersion, Version
+
 
 def normalize_pkgname(name: str) -> str:
     """Perform PEP 503 normalization"""
@@ -45,6 +47,28 @@ def parse_version(s: str) -> tuple:
                 parts.pop()
         parts.append(part)
     return tuple(parts)
+
+
+def version_sort_key(version: str) -> t.Tuple[int, t.Any]:
+    """Order versions by PEP 440 precedence for deterministic listings.
+
+    Epoch (``N!``), release segments, pre-/post-/development markers and
+    local segments (``+local``) are compared per PEP 440, using
+    :class:`packaging.version.Version` as the reference implementation.
+    This fixes listings where ``1.0+cu118`` was ordered before the bare
+    ``1.0`` build, or an explicit epoch such as ``1!2.0`` was compared
+    against the epoch-0 ``2.0`` line using only its epoch digit.
+
+    Legacy version strings that are not valid PEP 440 (for example
+    ``8.1.301.ga0df26f``) fall back to the historical loose
+    :func:`parse_version` tuple so ordering stays deterministic and never
+    raises. The leading rank keeps ``Version`` objects and legacy tuples
+    from being compared directly with each other.
+    """
+    try:
+        return (0, Version(version))
+    except InvalidVersion:
+        return (1, parse_version(version))
 
 
 #

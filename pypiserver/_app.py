@@ -25,7 +25,11 @@ from .bottle_wrapper import (
     static_file,
     template,
 )
-from .pkg_helpers import guess_pkgname_and_version, normalize_pkgname_for_url
+from .pkg_helpers import (
+    guess_pkgname_and_version,
+    normalize_pkgname_for_url,
+    version_sort_key,
+)
 
 log = logging.getLogger(__name__)
 config: RunConfig
@@ -46,6 +50,26 @@ def get_bad_url_redirect_path(request, project):
     project = quote(project)
     uri += f"/simple/{project}/"
     return uri
+
+
+def sorted_project_packages(project):
+    """Return a project's packages in one canonical, deterministic order.
+
+    Both the HTML simple index and the JSON API derive their views from this
+    single sequence, so the last link of ``/simple/<project>/`` and the JSON
+    ``info.version``/latest release always identify the same file, and the
+    order stays stable across refreshes. Versions follow PEP 440 precedence
+    (epoch, local segment, post and dev included); files sharing one version
+    are tie-broken by their stable relative path.
+    """
+    packages = list(config.backend.find_project_packages(project))
+    packages.sort(
+        key=lambda pkg: (
+            version_sort_key(pkg.version),
+            pkg.relfn_unix or pkg.relfn or "",
+        )
+    )
+    return packages
 
 
 class auth:
@@ -304,10 +328,7 @@ def simple(project):
             urljoin(request_fullpath(request), f"../{normalized}/"), 301
         )
 
-    packages = sorted(
-        config.backend.find_project_packages(project),
-        key=lambda x: (x.parsed_version, x.relfn),
-    )
+    packages = sorted_project_packages(project)
     if not packages:
         if not config.disable_fallback:
             return redirect(f"{config.fallback_url.rstrip('/')}/{project}/")
@@ -347,7 +368,12 @@ def list_packages():
     fp = request_fullpath(request)
     packages = sorted(
         config.backend.get_all_packages(),
-        key=lambda x: (os.path.dirname(x.relfn), x.pkgname, x.parsed_version),
+        key=lambda x: (
+            os.path.dirname(x.relfn),
+            x.pkgname,
+            version_sort_key(x.version),
+            x.relfn_unix or x.relfn or "",
+        ),
     )
 
     links = (
@@ -403,16 +429,15 @@ def json_info(project):
             urljoin(request_fullpath(request), f"../{normalized}/json"), 301
         )
 
-    packages = sorted(
-        config.backend.find_project_packages(project),
-        key=lambda x: x.parsed_version,
-        reverse=True,
-    )
+    packages = sorted_project_packages(project)
 
     if not packages:
         raise HTTPError(404, f"package {project} not found")
 
-    latest_version = packages[0].version
+    # The shared ordering is ascending, so the final entry is the newest
+    # PEP 440 version (and the deterministic winner among equal versions):
+    # the very same file rendered as the last link of the simple index.
+    latest_version = packages[-1].version
     releases = defaultdict(list)
     req_url = request.url
     for x in packages:

@@ -3,7 +3,11 @@ from pathlib import WindowsPath, PureWindowsPath
 
 import pytest
 
-from pypiserver.pkg_helpers import guess_pkgname_and_version, is_listed_path
+from pypiserver.pkg_helpers import (
+    guess_pkgname_and_version,
+    is_listed_path,
+    version_sort_key,
+)
 
 files = [
     ("pytz-2012b.tar.bz2", "pytz", "2012b"),
@@ -115,3 +119,36 @@ paths = [
 @pytest.mark.parametrize(("pathname", "allowed"), paths)
 def test_allowed_path_check(pathname, allowed):
     assert is_listed_path(pathname) == allowed
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        # A local segment marks a build of the same public release and is
+        # newer than the bare build under PEP 440.
+        ("1.0", "1.0+cu118"),
+        ("1.0+cpu", "1.0+cu118"),
+        ("1.0+cu118", "1.0+cu121"),
+        # An explicit epoch outranks every epoch-0 release, including 2.x.
+        ("2.0", "1!0.9"),
+        ("2.0", "3!1.0"),
+        # Epoch plus a local segment is compared on both precedence axes.
+        ("3!1.0", "3!1.0+cu118"),
+        ("2.0+cu118", "3!1.0+cu118"),
+        # Development, pre-release and post-release ordering.
+        ("1.0.dev1", "1.0a1"),
+        ("1.0rc1", "1.0"),
+        ("1.0", "1.0.post1"),
+    ],
+)
+def test_version_sort_key_follows_pep440(older, newer):
+    assert version_sort_key(older) < version_sort_key(newer)
+    assert version_sort_key(newer) > version_sort_key(older)
+    assert sorted([newer, older], key=version_sort_key) == [older, newer]
+
+
+def test_version_sort_key_epoch_with_local_segment_is_latest():
+    """An epoch-plus-local offline build must outrank the plain 2.x line."""
+    versions = ["2.0", "1.0+cu118", "1!2.0", "3!1.0+cu118"]
+    assert max(versions, key=version_sort_key) == "3!1.0+cu118"
+    assert sorted(versions, key=version_sort_key)[-1] == "3!1.0+cu118"

@@ -510,6 +510,88 @@ def test_nonroot_json_info_url_stays_under_prefix(root, testpriv, add_file_to_ro
     assert urlparse(url).path == "/priv/packages/foobar-1.0.zip"
 
 
+def test_simple_index_and_json_share_canonical_order(root, testapp):
+    """The simple listing and JSON API must order the same files identically.
+
+    Covers the version-layer regressions: ``+cu118`` local builds compare
+    above the bare release, an explicit epoch outranks the plain 2.x line,
+    and several wheels sharing one version get a fixed filename tie-break.
+    The last row of ``/simple/<project>/`` must be the same file as the
+    latest release reported by ``/<project>/json``, and the order must be
+    stable across repeated refreshes.
+    """
+    project = "accelex"
+    filenames = [
+        "accelex-1.0-py3-none-any.whl",
+        "accelex-1.0+cpu-cp312-cp312-linux_x86_64.whl",
+        "accelex-1.0+cu118-cp311-cp311-linux_x86_64.whl",
+        "accelex-1.0+cu118-cp312-cp312-linux_x86_64.whl",
+        "accelex-2.0-py3-none-any.whl",
+        "accelex-1!2.0+cu118-cp311-cp311-linux_x86_64.whl",
+        "accelex-1!2.0+cu118-cp312-cp312-linux_x86_64.whl",
+    ]
+    for filename in filenames:
+        root.join(filename).write("")
+
+    expected_order = list(filenames)
+
+    def simple_listing():
+        resp = testapp.get(f"/simple/{project}/")
+        anchors = resp.html("a")
+        return [anchor.text for anchor in anchors], [
+            urlparse(anchor["href"]).path for anchor in anchors
+        ]
+
+    names, href_paths = simple_listing()
+    assert names == expected_order
+
+    # A refresh must not reshuffle the wheels that share a version.
+    names_again, href_paths_again = simple_listing()
+    assert names_again == expected_order
+    assert href_paths_again == href_paths
+
+    json_resp = testapp.get(f"/{project}/json")
+    payload = json_resp.json
+    assert list(payload["releases"]) == [
+        "1.0",
+        "1.0+cpu",
+        "1.0+cu118",
+        "2.0",
+        "1!2.0+cu118",
+    ]
+    latest_version = payload["info"]["version"]
+    assert latest_version == "1!2.0+cu118"
+
+    # Flatten the JSON releases in their canonical insertion order; the path
+    # sequence must match the simple index's link sequence exactly.
+    json_paths = [
+        urlparse(entry["url"]).path
+        for release_files in payload["releases"].values()
+        for entry in release_files
+    ]
+    assert json_paths == href_paths
+
+    # The final simple row is the last file of the JSON latest release:
+    # the epoch-plus-local cu118 wheel with the greatest stable tie-break.
+    latest_json_paths = [
+        urlparse(entry["url"]).path
+        for entry in payload["releases"][latest_version]
+    ]
+    assert latest_json_paths[-1] == href_paths[-1]
+    assert os.path.basename(href_paths[-1]) == (
+        "accelex-1!2.0+cu118-cp312-cp312-linux_x86_64.whl"
+    )
+
+    # The JSON order is equally stable across refreshes.
+    second_payload = testapp.get(f"/{project}/json").json
+    second_json_paths = [
+        urlparse(entry["url"]).path
+        for release_files in second_payload["releases"].values()
+        for entry in release_files
+    ]
+    assert second_json_paths == json_paths
+
+
 @pytest.mark.parametrize(
     "package,normalized",
     [
