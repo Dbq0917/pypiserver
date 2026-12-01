@@ -7,8 +7,9 @@ import os
 import typing as t
 from pathlib import Path
 
-from .cache import ENABLE_CACHING, CacheManager
+from .cache import CacheManager
 from .core import PkgFile
+from .dirindex import DirectoryIndex
 from .pkg_helpers import (
     guess_pkgname_and_version,
     is_listed_path,
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 
 
 PathLike = t.Union[str, os.PathLike]
+PkgFileGenerator = t.Callable[[Path], t.Iterable[PkgFile]]
 
 
 class IBackend(abc.ABC):
@@ -168,6 +170,68 @@ class SimpleFileBackend(Backend):
         )
 
 
+class IndexedFileBackend(SimpleFileBackend):
+    """File backend with an in-process, dependency-free directory index.
+
+    Each package root is scanned at most once and afterwards only when a
+    directory modification time changes. All lookups (project pages, the
+    root index and upload ``exists`` checks) are therefore served from
+    in-memory mappings instead of repeated full-tree ``scandir`` calls.
+    """
+
+    def __init__(self, config: "Configuration"):
+        super().__init__(config)
+        self._indexes = {
+            root: DirectoryIndex(root, listdir) for root in self.roots
+        }
+
+    def get_all_packages(self) -> t.Iterable[PkgFile]:
+        # Chain per-root indexes so identically named projects in different
+        # roots are merged rather than overwriting one another.
+        return itertools.chain.from_iterable(
+            index.get_all_packages() for index in self._indexes.values()
+        )
+
+    def find_project_packages(self, project: str) -> t.Iterable[PkgFile]:
+        return itertools.chain.from_iterable(
+            index.find_project_packages(project)
+            for index in self._indexes.values()
+        )
+
+    def find_version(self, name: str, version: str) -> t.Iterable[PkgFile]:
+        normalized = normalize_pkgname(name)
+        return (
+            package
+            for index in self._indexes.values()
+            for package in index.get_all_packages()
+            if package.pkgname_norm == normalized and package.version == version
+        )
+
+    def get_projects(self) -> t.Iterable[str]:
+        return set(
+            itertools.chain.from_iterable(
+                index.get_projects() for index in self._indexes.values()
+            )
+        )
+
+    def exists(self, filename: str) -> bool:
+        return any(index.exists(filename) for index in self._indexes.values())
+
+    def package_count(self) -> int:
+        return sum(index.package_count() for index in self._indexes.values())
+
+    def add_package(self, filename: str, stream: t.BinaryIO) -> None:
+        super().add_package(filename, stream)
+        self._indexes[self.roots[0]].invalidate()
+
+    def remove_package(self, pkg: PkgFile) -> None:
+        super().remove_package(pkg)
+        if pkg.root is not None:
+            index = self._indexes.get(Path(pkg.root))
+            if index is not None:
+                index.invalidate()
+
+
 class CachingFileBackend(SimpleFileBackend):
     def __init__(
         self,
@@ -267,9 +331,11 @@ def digest_file(file_path: PathLike, hash_algo: str) -> str:
 
 
 def get_file_backend(config: "Configuration") -> Backend:
-    if ENABLE_CACHING:
-        return CachingFileBackend(config)
-    return SimpleFileBackend(config)
+    # The mtime-based index needs no external dependencies and avoids the
+    # per-request full directory scan, so it is the default on every
+    # installation. The watchdog backend remains available explicitly via
+    # `--backend cached-dir` for setups that already install the extra.
+    return IndexedFileBackend(config)
 
 
 PkgFunc = t.TypeVar("PkgFunc", bound=t.Callable[..., t.Iterable[PkgFile]])

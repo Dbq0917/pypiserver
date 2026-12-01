@@ -159,7 +159,7 @@ Table of Contents
    ```text
    usage: pypi-server [-h] [-v] [--log-file FILE] [--log-stream STREAM]
                       [--log-frmt FORMAT] [--hash-algo HASH_ALGO]
-                      [--backend {auto,simple-dir,cached-dir}] [--version]
+                      [--backend {auto,simple-dir,indexed-dir,cached-dir}] [--version]
                       {run,update} ...
 
    start PyPI compatible package server serving packages from PACKAGES_DIRECTORY. If PACKAGES_DIRECTORY is not given on the command line, it uses the default ~/packages. pypiserver scans this directory recursively for packages. It skips packages and directories starting with a dot. Multiple package directories may be specified.
@@ -186,7 +186,7 @@ Table of Contents
                            Any `hashlib` available algorithm to use for
                            generating fragments on package links. Can be disabled
                            with one of (0, no, off, false).
-     --backend {auto,simple-dir,cached-dir}
+     --backend {auto,simple-dir,indexed-dir,cached-dir}
                            A backend implementation. Keep the default 'auto' to
                            automatically determine whether to activate caching or
                            not
@@ -204,7 +204,7 @@ Enter **pypi-server run -h** in the cmd-line to print a detailed usage
 ```text
 usage: pypi-server run [-h] [-v] [--log-file FILE] [--log-stream STREAM]
                        [--log-frmt FORMAT] [--hash-algo HASH_ALGO]
-                       [--backend {auto,simple-dir,cached-dir}] [--version]
+                       [--backend {auto,simple-dir,indexed-dir,cached-dir}] [--version]
                        [-p PORT] [-i HOST] [-a AUTHENTICATE]
                        [-P PASSWORD_FILE] [--disable-fallback]
                        [--fallback-url FALLBACK_URL]
@@ -231,7 +231,7 @@ options:
                         Any `hashlib` available algorithm to use for
                         generating fragments on package links. Can be disabled
                         with one of (0, no, off, false).
-  --backend {auto,simple-dir,cached-dir}
+  --backend {auto,simple-dir,indexed-dir,cached-dir}
                         A backend implementation. Keep the default 'auto' to
                         automatically determine whether to activate caching or
                         not
@@ -312,7 +312,7 @@ More details about **pypi-server update**
 ```text
 usage: pypi-server update [-h] [-v] [--log-file FILE] [--log-stream STREAM]
                           [--log-frmt FORMAT] [--hash-algo HASH_ALGO]
-                          [--backend {auto,simple-dir,cached-dir}] [--version]
+                          [--backend {auto,simple-dir,indexed-dir,cached-dir}] [--version]
                           [-x] [-d DOWNLOAD_DIRECTORY] [-u]
                           [--blacklist-file IGNORELIST_FILE]
                           [package_directory ...]
@@ -333,7 +333,7 @@ options:
                         Any `hashlib` available algorithm to use for
                         generating fragments on package links. Can be disabled
                         with one of (0, no, off, false).
-  --backend {auto,simple-dir,cached-dir}
+  --backend {auto,simple-dir,indexed-dir,cached-dir}
                         A backend implementation. Keep the default 'auto' to
                         automatically determine whether to activate caching or
                         not
@@ -694,14 +694,19 @@ curl -u user_name:password \
 ### Serving Thousands of Packages
 
 > [!IMPORTANT]
-> By default, **pypiserver** scans the entire packages directory each time an
-> incoming HTTP request occurs. This isn't a problem for a small number of
-> packages, but causes noticeable slow-downs when serving thousands of packages.
+> By default (the `auto` backend), **pypiserver** keeps an in-process index of
+> each package directory. A directory is only re-scanned when its modification
+> time changes, so project pages, the root index and upload checks are served
+> from in-memory mappings instead of scanning thousands of files on every
+> request. This index relies solely on the Python standard library and needs no
+> extra dependencies; packages dropped in manually are picked up automatically
+> on the next request after the directory changes.
 
-If you run into this problem, significant speedups can be gained by enabling
-pypiserver's directory caching functionality. The only requirement is to
-install the **watchdog** package, or it can be installed during **pypiserver**
-installation, by specifying the **cache** extras option::
+If you prefer event-driven invalidation instead of the modification-time
+check, the optional watchdog backend is still available. The only requirement
+is to install the **watchdog** package, or it can be installed during
+**pypiserver** installation by specifying the **cache** extras option and
+selecting `--backend cached-dir`::
 
 ```shell
 pip install pypiserver[cache]

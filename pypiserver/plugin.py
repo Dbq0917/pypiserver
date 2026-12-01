@@ -20,7 +20,11 @@ arguments, so a plugin should accept a **kwargs variadic keyword argument.
 """
 
 from pypiserver import get_file_backend
-from pypiserver.backend import CachingFileBackend, SimpleFileBackend
+from pypiserver.backend import (
+    CachingFileBackend,
+    IndexedFileBackend,
+    SimpleFileBackend,
+)
 
 DEFAULT_PACKAGE_DIRECTORIES = ["~/packages"]
 
@@ -37,6 +41,7 @@ def my_plugin(add_argument, backends, **_):
         {
             "auto": get_file_backend,
             "simple-dir": SimpleFileBackend,
+            "indexed-dir": IndexedFileBackend,
             "cached-dir": CachingFileBackend,
         }
     )

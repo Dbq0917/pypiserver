@@ -8,7 +8,11 @@ import sys
 
 import pytest
 
-from pypiserver.backend import SimpleFileBackend, BackendProxy
+from pypiserver.backend import (
+    IndexedFileBackend,
+    SimpleFileBackend,
+    BackendProxy,
+)
 from pypiserver.config import DEFAULTS, Config, RunConfig, UpdateConfig
 
 FILE_DIR = pathlib.Path(__file__).parent.resolve()
@@ -557,7 +561,7 @@ _CONFIG_TEST_PARAMS: t.Tuple[ConfigTestCase, ...] = (
             "_test": (
                 lambda conf: (
                     isinstance(conf.backend, BackendProxy)
-                    and isinstance(conf.backend.backend, SimpleFileBackend)
+                    and isinstance(conf.backend.backend, IndexedFileBackend)
                 )
             ),
         },
@@ -571,6 +575,19 @@ _CONFIG_TEST_PARAMS: t.Tuple[ConfigTestCase, ...] = (
             "_test": (
                 lambda conf: (
                     isinstance(conf.backend.backend, SimpleFileBackend)
+                )
+            ),
+        },
+    ),
+    ConfigTestCase(
+        "Run: indexed backend specified",
+        args=["run", "--backend", "indexed-dir"],
+        legacy_args=["--backend", "indexed-dir"],
+        exp_config_type=RunConfig,
+        exp_config_values={
+            "_test": (
+                lambda conf: isinstance(
+                    conf.backend.backend, IndexedFileBackend
                 )
             ),
         },

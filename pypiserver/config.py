@@ -69,6 +69,7 @@ from pypiserver.backend import (
     BackendProxy,
     CachingFileBackend,
     IBackend,
+    IndexedFileBackend,
     SimpleFileBackend,
     get_file_backend,
 )
@@ -308,11 +309,17 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--backend",
         default=DEFAULTS.BACKEND,
-        choices=("auto", "simple-dir", "cached-dir"),
+        choices=(
+            "auto",
+            "simple-dir",
+            "indexed-dir",
+            "cached-dir",
+        ),
         dest="backend_arg",
         help=(
-            "A backend implementation. Keep the default 'auto' to automatically"
-            " determine whether to activate caching or not"
+            "A backend implementation. 'auto' (the default) uses the"
+            " dependency-free mtime-based directory index; 'cached-dir'"
+            " additionally requires the watchdog package"
         ),
     )
 
@@ -670,6 +677,7 @@ class _ConfigCommon:
         available_backends: t.Dict[str, BackendFactory] = {
             "auto": get_file_backend,
             "simple-dir": SimpleFileBackend,
+            "indexed-dir": IndexedFileBackend,
             "cached-dir": CachingFileBackend,
         }
 
